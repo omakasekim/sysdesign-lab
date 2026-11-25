@@ -46,7 +46,7 @@ export default function App() {
   const [n8nJson, setN8nJson] = useState(SAMPLE_N8N_JSON);
 
   // Mode 3: DNS/TLS + Firecrawl
-  const [domainInput, setDomainInput] = useState("api.aetherx86.dev");
+  const [domainInput, setDomainInput] = useState("api.omakasekim.dev");
   const [sitemap, setSitemap] = useState<SitemapNode[]>(FIRECRAWL_SITEMAP);
 
   const sim = useMemo(

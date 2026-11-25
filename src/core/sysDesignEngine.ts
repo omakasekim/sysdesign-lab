@@ -324,7 +324,7 @@ export interface SitemapNode {
 }
 
 export function traceDnsAndTls(domain: string): DnsHop[] {
-  const clean = domain.trim().replace(/^https?:\/\//, "").split("/")[0] || "api.aetherx86.dev";
+  const clean = domain.trim().replace(/^https?:\/\//, "").split("/")[0] || "api.omakasekim.dev";
   const tld = clean.split(".").pop() || "dev";
   return [
     { stage: "1. Recursive Resolver Cache", server: "1.1.1.1 (Anycast)", record: `MISS ${clean}`, ms: 4, ttl: 0 },
