@@ -1,0 +1,51 @@
+# sysdesign-lab
+
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-06B6D4?style=for-the-badge)](https://aetherx86.github.io/sysdesign-lab/)
+[![Chrome MV3](https://img.shields.io/badge/Plugin-Chrome%20MV3%20%2B%20CLI-10B981?style=for-the-badge)](#plugin-installation)
+[![License: MIT](https://img.shields.io/badge/License-MIT-8B5CF6?style=for-the-badge)](LICENSE)
+
+> **Interactive Traffic & Bottleneck Canvas, `n8n` Workflow Payload Drift Heatmap & DNS/TLS/Firecrawl Sitemap Tree** built for `system-design-primer`, `n8n`, `firecrawl`, and distributed backend architecture reviews.
+
+## Target GitHub Ecosystems
+
+| Ecosystem | Capability in `sysdesign-lab` |
+| --- | --- |
+| `donnemartin/system-design-primer` | Live M/M/1 traffic simulation with QPS, cache-hit %, replication lag, and horizontal replica sliders |
+| `n8n-io/n8n` | Paste workflow JSON to inspect latency hotspots, retry risks, and breaking payload schema drift |
+| `mendableai/firecrawl` & Networking | 6-hop DNS/TCP/TLS 1.3 latency waterfall + interactive sitemap tree with HTML→Markdown token savings |
+
+## Architecture
+
+```mermaid
+flowchart LR
+  A[Workload Sliders / n8n JSON / Domain] --> B[sysDesignEngine.ts]
+  B --> C[Traffic & Saturation SVG Canvas]
+  B --> D[n8n Latency & Drift Inspector]
+  B --> E[DNS/TLS Waterfall & Firecrawl Planner]
+  C & D & E --> F[WorkbenchShell: ⌘K · #state= · SVG/PNG/MD/JSON/TF]
+```
+
+## Quickstart
+
+```bash
+npm install
+npm run dev
+```
+
+Run tests and build:
+
+```bash
+npm test && npm run build
+```
+
+## Plugin Installation
+
+1. **Chrome MV3 Extension (`plugin/`)**: Open `chrome://extensions`, enable **Developer Mode**, click **Load unpacked**, and choose `./plugin`.
+2. **CLI Companion**:
+   ```bash
+   node plugin/cli.mjs --demo
+   ```
+
+## License
+
+[MIT](LICENSE)

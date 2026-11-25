@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "sysdesign-lab — Aether Visual Developer Overlay",
+  "version": "1.0.0",
+  "description": "Live QPS/bottleneck distributed system canvas, n8n workflow payload drift heatmap, and DNS/TLS/Firecrawl sitemap tracer",
+  "permissions": [
+    "storage",
+    "activeTab"
+  ],
+  "host_permissions": [
+    "https://github.com/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "sysdesign-lab"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://github.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'"
+  }
+}
