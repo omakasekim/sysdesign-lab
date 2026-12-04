@@ -5,6 +5,7 @@ import {
   SAMPLE_N8N_JSON,
   analyzeN8nWorkflow,
   computeFirecrawlSavings,
+  sanitizeShareState,
   simulateArchitecture,
   traceDnsAndTls,
 } from "../src/core/sysDesignEngine";
@@ -30,5 +31,36 @@ describe("sysdesign-lab engine", () => {
     expect(hops.length).toBe(6);
     const savings = computeFirecrawlSavings(FIRECRAWL_SITEMAP);
     expect(savings.savedPct).toBeGreaterThan(80);
+  });
+});
+
+describe("share-link state validation", () => {
+  it("keeps a valid shared state", () => {
+    expect(sanitizeShareState({ mode: "n8n", presetId: "news-feed", qps: 60000, cacheHit: 75, replicas: 4 })).toEqual({
+      mode: "n8n",
+      presetId: "news-feed",
+      qps: 60000,
+      cacheHit: 75,
+      replicas: 4,
+    });
+  });
+
+  it("drops unknown modes/presets and non-numeric values instead of blanking the workspace", () => {
+    expect(sanitizeShareState({ mode: "bogus", presetId: "nope", qps: "45000", cacheHit: null, replicas: "x" })).toEqual({});
+    expect(sanitizeShareState(null)).toEqual({});
+    expect(sanitizeShareState([1, 2])).toEqual({});
+  });
+
+  it("clamps numbers to the slider ranges", () => {
+    expect(sanitizeShareState({ qps: 1e12, cacheHit: -5, replicas: 2.6 })).toEqual({ qps: 140000, cacheHit: 20, replicas: 3 });
+    expect(sanitizeShareState({ qps: Number.NaN })).toEqual({});
+  });
+});
+
+describe("DNS trace input normalisation", () => {
+  it("strips upper-case schemes, ports and paths from the domain", () => {
+    const hops = traceDnsAndTls("HTTPS://Docs.Example.COM:8443/path?q=1");
+    expect(hops[0].record).toBe("MISS docs.example.com");
+    expect(hops[1].record).toBe("NS .com");
   });
 });

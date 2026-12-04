@@ -192,6 +192,55 @@ export function simulateArchitecture(preset: ArchPreset, params: SimParams): Arc
   };
 }
 
+export type WorkbenchMode = "canvas" | "n8n" | "crawl";
+
+export interface ShareState {
+  mode: WorkbenchMode;
+  presetId: string;
+  qps: number;
+  cacheHit: number;
+  replicas: number;
+}
+
+const WORKBENCH_MODES: readonly WorkbenchMode[] = ["canvas", "n8n", "crawl"];
+
+/** Slider ranges used by the canvas controls; shared links are clamped to them. */
+export const SHARE_LIMITS = {
+  qps: { min: 5000, max: 140000 },
+  cacheHit: { min: 20, max: 99 },
+  replicas: { min: 1, max: 8 },
+} as const;
+
+function clampFinite(value: unknown, min: number, max: number, integer: boolean): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
+  const v = integer ? Math.round(value) : value;
+  return Math.min(max, Math.max(min, v));
+}
+
+/**
+ * Validates state decoded from a `#state=` share link. The hash is untrusted
+ * input, so unknown modes/presets and non-numeric values are dropped (the app
+ * then falls back to its defaults) and numbers are clamped to slider ranges.
+ */
+export function sanitizeShareState(raw: unknown): Partial<ShareState> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const r = raw as Record<string, unknown>;
+  const out: Partial<ShareState> = {};
+  if (typeof r.mode === "string" && (WORKBENCH_MODES as readonly string[]).includes(r.mode)) {
+    out.mode = r.mode as WorkbenchMode;
+  }
+  if (typeof r.presetId === "string" && ARCH_PRESETS.some((p) => p.id === r.presetId)) {
+    out.presetId = r.presetId;
+  }
+  const qps = clampFinite(r.qps, SHARE_LIMITS.qps.min, SHARE_LIMITS.qps.max, true);
+  if (qps !== undefined) out.qps = qps;
+  const cacheHit = clampFinite(r.cacheHit, SHARE_LIMITS.cacheHit.min, SHARE_LIMITS.cacheHit.max, true);
+  if (cacheHit !== undefined) out.cacheHit = cacheHit;
+  const replicas = clampFinite(r.replicas, SHARE_LIMITS.replicas.min, SHARE_LIMITS.replicas.max, true);
+  if (replicas !== undefined) out.replicas = replicas;
+  return out;
+}
+
 export interface N8nNodeAnalysis {
   id: string;
   name: string;
@@ -324,7 +373,13 @@ export interface SitemapNode {
 }
 
 export function traceDnsAndTls(domain: string): DnsHop[] {
-  const clean = domain.trim().replace(/^https?:\/\//, "").split("/")[0] || "api.omakasekim.dev";
+  const clean =
+    domain
+      .trim()
+      .replace(/^https?:\/\//i, "")
+      .split(/[/?#]/)[0]
+      .replace(/:\d+$/, "")
+      .toLowerCase() || "api.omakasekim.dev";
   const tld = clean.split(".").pop() || "dev";
   return [
     { stage: "1. Recursive Resolver Cache", server: "1.1.1.1 (Anycast)", record: `MISS ${clean}`, ms: 4, ttl: 0 },
