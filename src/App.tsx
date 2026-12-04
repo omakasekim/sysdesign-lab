@@ -17,6 +17,7 @@ import {
   SAMPLE_N8N_JSON,
   analyzeN8nWorkflow,
   computeFirecrawlSavings,
+  sanitizeShareState,
   simulateArchitecture,
   traceDnsAndTls,
   type SitemapNode,
@@ -25,10 +26,7 @@ import {
 type ModeId = "canvas" | "n8n" | "crawl";
 
 export default function App() {
-  const initial = useMemo(
-    () => decodeHashState<{ mode: ModeId; presetId: string; qps: number; cacheHit: number; replicas: number }>(),
-    []
-  );
+  const initial = useMemo(() => sanitizeShareState(decodeHashState<Record<string, unknown>>()), []);
 
   const [mode, setMode] = useState<ModeId>(initial?.mode ?? "canvas");
   const [presetId, setPresetId] = useState<string>(initial?.presetId ?? ARCH_PRESETS[0].id);
