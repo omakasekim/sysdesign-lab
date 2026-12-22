@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "sysdesign-lab — Aether Visual Developer Overlay",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Live QPS/bottleneck distributed system canvas, n8n workflow payload drift heatmap, and DNS/TLS/Firecrawl sitemap tracer",
   "permissions": [
     "storage",

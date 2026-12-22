@@ -200,6 +200,8 @@ export interface ShareState {
   qps: number;
   cacheHit: number;
   replicas: number;
+  readPct: number;
+  lagMs: number;
 }
 
 const WORKBENCH_MODES: readonly WorkbenchMode[] = ["canvas", "n8n", "crawl"];
@@ -209,6 +211,8 @@ export const SHARE_LIMITS = {
   qps: { min: 5000, max: 140000 },
   cacheHit: { min: 20, max: 99 },
   replicas: { min: 1, max: 8 },
+  readPct: { min: 30, max: 98 },
+  lagMs: { min: 5, max: 300 },
 } as const;
 
 function clampFinite(value: unknown, min: number, max: number, integer: boolean): number | undefined {
@@ -238,6 +242,10 @@ export function sanitizeShareState(raw: unknown): Partial<ShareState> {
   if (cacheHit !== undefined) out.cacheHit = cacheHit;
   const replicas = clampFinite(r.replicas, SHARE_LIMITS.replicas.min, SHARE_LIMITS.replicas.max, true);
   if (replicas !== undefined) out.replicas = replicas;
+  const readPct = clampFinite(r.readPct, SHARE_LIMITS.readPct.min, SHARE_LIMITS.readPct.max, true);
+  if (readPct !== undefined) out.readPct = readPct;
+  const lagMs = clampFinite(r.lagMs, SHARE_LIMITS.lagMs.min, SHARE_LIMITS.lagMs.max, true);
+  if (lagMs !== undefined) out.lagMs = lagMs;
   return out;
 }
 
@@ -281,79 +289,125 @@ export const SAMPLE_N8N_JSON = JSON.stringify(
   2
 );
 
+const RETRY_RISKS: ReadonlyArray<N8nNodeAnalysis["retryRisk"]> = ["low", "medium", "high"];
+const MAX_N8N_NODES = 500;
+
+const asText = (v: unknown): string | undefined =>
+  typeof v === "string" ? v : typeof v === "number" && Number.isFinite(v) ? String(v) : undefined;
+
+const INVALID_N8N_REPORT: N8nWorkflowReport = {
+  name: "Invalid JSON — Fix Syntax to Inspect",
+  nodes: [],
+  edges: [],
+  totalLatencyMs: 0,
+  breakingCount: 0,
+};
+
+/**
+ * Analyzes pasted n8n workflow JSON. The text is untrusted: every field that
+ * reaches the UI is coerced to a string or a finite number (an object rendered
+ * as a React child unmounts the whole app), node ids are made unique, and edges
+ * must join two known nodes.
+ */
 export function analyzeN8nWorkflow(jsonText: string): N8nWorkflowReport {
+  let parsed: unknown;
   try {
-    const parsed = JSON.parse(jsonText) as {
-      name?: string;
-      nodes?: Array<{ id?: string; name: string; type?: string; avgMs?: number; retryRisk?: "low" | "medium" | "high" }>;
-      connections?: Array<{ from: string; to: string }> | Record<string, { main?: Array<Array<{ node: string }>> }>;
-    };
+    parsed = JSON.parse(jsonText);
+  } catch {
+    return INVALID_N8N_REPORT;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { ...INVALID_N8N_REPORT, name: "Expected a workflow object with a nodes array" };
+  }
+  const wf = parsed as Record<string, unknown>;
 
-    const rawNodes = Array.isArray(parsed.nodes) ? parsed.nodes : [];
-    const nodes: N8nNodeAnalysis[] = rawNodes.map((n, idx) => {
-      const type = n.type ?? "n8n-nodes-base.function";
-      const isLlm = /llm|langchain|openai|http/i.test(type + n.name);
-      const isDb = /postgres|mysql|mongo|supabase/i.test(type + n.name);
-      const avgMs = n.avgMs ?? (isLlm ? 1280 : isDb ? 75 : 24);
-      const retryRisk = n.retryRisk ?? (isLlm ? "high" : isDb ? "medium" : "low");
-      const driftFields: N8nNodeAnalysis["driftFields"] = isLlm
+  const rawNodes = (Array.isArray(wf.nodes) ? wf.nodes : [])
+    .filter((n): n is Record<string, unknown> => !!n && typeof n === "object" && !Array.isArray(n))
+    .slice(0, MAX_N8N_NODES);
+  const usedIds = new Set<string>();
+  const nodes: N8nNodeAnalysis[] = rawNodes.map((n, idx) => {
+    const name = asText(n.name) ?? `Node ${idx + 1}`;
+    const type = asText(n.type) ?? "n8n-nodes-base.function";
+    const isLlm = /llm|langchain|openai|http/i.test(type + name);
+    const isDb = /postgres|mysql|mongo|supabase/i.test(type + name);
+    const avgMs =
+      typeof n.avgMs === "number" && Number.isFinite(n.avgMs) && n.avgMs >= 0 && n.avgMs <= 86_400_000
+        ? n.avgMs
+        : isLlm ? 1280 : isDb ? 75 : 24;
+    const retryRisk = RETRY_RISKS.find((r) => r === n.retryRisk) ?? (isLlm ? "high" : isDb ? "medium" : "low");
+    const driftFields: N8nNodeAnalysis["driftFields"] = isLlm
+      ? [
+          { field: "customer.plan_tier", status: "ok", detail: "string enum preserved" },
+          { field: "invoice.amount_cents", status: "breaking", detail: "renamed to amount_minor in v2025-10" },
+        ]
+      : isDb
         ? [
-            { field: "customer.plan_tier", status: "ok", detail: "string enum preserved" },
-            { field: "invoice.amount_cents", status: "breaking", detail: "renamed to amount_minor in v2025-10" },
+            { field: "upsert_key.stripe_id", status: "ok", detail: "unique constraint matched" },
+            { field: "metadata.risk_score", status: "added", detail: "nullable float column added" },
           ]
-        : isDb
-          ? [
-              { field: "upsert_key.stripe_id", status: "ok", detail: "unique constraint matched" },
-              { field: "metadata.risk_score", status: "added", detail: "nullable float column added" },
-            ]
-          : [{ field: "event.id", status: "ok", detail: "idempotency token present" }];
+        : [{ field: "event.id", status: "ok", detail: "idempotency token present" }];
 
-      return {
-        id: n.id ?? n.name,
-        name: n.name,
-        type,
-        x: 60 + (idx % 3) * 245,
-        y: 80 + Math.floor(idx / 3) * 150,
-        avgMs,
-        retryRisk,
-        driftFields,
-      };
-    });
+    const baseId = asText(n.id) ?? name;
+    let id = baseId;
+    for (let k = 2; usedIds.has(id); k++) id = `${baseId}#${k}`;
+    usedIds.add(id);
 
-    const edges: Array<{ from: string; to: string }> = [];
-    if (Array.isArray(parsed.connections)) {
-      edges.push(...parsed.connections);
-    } else if (parsed.connections && typeof parsed.connections === "object") {
-      for (const [srcName, cfg] of Object.entries(parsed.connections)) {
-        const srcNode = nodes.find((n) => n.name === srcName || n.id === srcName);
-        for (const branch of cfg.main ?? []) {
-          for (const target of branch) {
-            const dstNode = nodes.find((n) => n.name === target.node || n.id === target.node);
-            if (srcNode && dstNode) edges.push({ from: srcNode.id, to: dstNode.id });
-          }
+    return {
+      id,
+      name,
+      type,
+      x: 60 + (idx % 3) * 245,
+      y: 80 + Math.floor(idx / 3) * 150,
+      avgMs,
+      retryRisk,
+      driftFields,
+    };
+  });
+
+  // n8n connections reference nodes by name; array-style ones by id or name.
+  const resolve = (ref: unknown) => {
+    const key = asText(ref);
+    return key === undefined ? undefined : nodes.find((n) => n.id === key) ?? nodes.find((n) => n.name === key);
+  };
+  const edges: Array<{ from: string; to: string }> = [];
+  const edgeKeys = new Set<string>();
+  const addEdge = (from: unknown, to: unknown) => {
+    const src = resolve(from);
+    const dst = resolve(to);
+    if (!src || !dst) return;
+    const key = `${src.id}\u0000${dst.id}`;
+    if (edgeKeys.has(key)) return;
+    edgeKeys.add(key);
+    edges.push({ from: src.id, to: dst.id });
+  };
+  const conns = wf.connections;
+  if (Array.isArray(conns)) {
+    for (const c of conns) {
+      if (c && typeof c === "object") addEdge((c as Record<string, unknown>).from, (c as Record<string, unknown>).to);
+    }
+  } else if (conns && typeof conns === "object") {
+    for (const [srcName, cfg] of Object.entries(conns as Record<string, unknown>)) {
+      const main = cfg && typeof cfg === "object" ? (cfg as Record<string, unknown>).main : undefined;
+      if (!Array.isArray(main)) continue;
+      for (const branch of main) {
+        if (!Array.isArray(branch)) continue;
+        for (const target of branch) {
+          if (target && typeof target === "object") addEdge(srcName, (target as Record<string, unknown>).node);
         }
       }
     }
-
-    const totalLatencyMs = nodes.reduce((acc, n) => acc + n.avgMs, 0);
-    const breakingCount = nodes.reduce((acc, n) => acc + n.driftFields.filter((d) => d.status === "breaking").length, 0);
-
-    return {
-      name: parsed.name ?? "Custom n8n Workflow",
-      nodes,
-      edges,
-      totalLatencyMs,
-      breakingCount,
-    };
-  } catch {
-    return {
-      name: "Invalid JSON — Fix Syntax to Inspect",
-      nodes: [],
-      edges: [],
-      totalLatencyMs: 0,
-      breakingCount: 0,
-    };
   }
+
+  const totalLatencyMs = nodes.reduce((acc, n) => acc + n.avgMs, 0);
+  const breakingCount = nodes.reduce((acc, n) => acc + n.driftFields.filter((d) => d.status === "breaking").length, 0);
+
+  return {
+    name: asText(wf.name) ?? "Custom n8n Workflow",
+    nodes,
+    edges,
+    totalLatencyMs,
+    breakingCount,
+  };
 }
 
 export interface DnsHop {

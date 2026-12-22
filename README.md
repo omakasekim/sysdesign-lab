@@ -30,10 +30,10 @@ flowchart LR
 Everything runs client-side in `src/core/sysDesignEngine.ts`; nothing is fetched from the network.
 
 - **Traffic canvas** — each node receives a share of the input QPS (all, reads, cache misses, writes, or 65% for async consumers), capacity scales linearly with replicas for scalable tiers, and p99 uses a queueing-style multiplier `1 / (1 - 0.92·u)` with utilisation `u` capped at 0.96. It is an approximation inspired by M/M/1 behaviour near saturation, not an exact M/M/1 solution.
-- **n8n inspector** — node latency and retry risk come from each node's `avgMs` / `retryRisk` fields when present, otherwise from a heuristic on the node type (LLM/HTTP, database, other). Drift flags are fixed example fields per node category; they are not derived from real payloads.
+- **n8n inspector** — node latency and retry risk come from each node's `avgMs` / `retryRisk` fields when present, otherwise from a heuristic on the node type (LLM/HTTP, database, other). Pasted JSON is treated as untrusted: non-text names and types get placeholders, `avgMs` must be a non-negative number and `retryRisk` one of low/medium/high (otherwise the heuristic applies), duplicate ids get a `#2` suffix, connections must join two known nodes, and at most 500 nodes are read. Drift flags are fixed example fields per node category; they are not derived from real payloads.
 - **DNS / TLS waterfall** — a fixed illustrative hop sequence; only the domain and TLD shown change with the input. The browser does not perform DNS lookups or TLS handshakes.
 - **Firecrawl planner** — token counts come from the built-in sample sitemap; the savings estimate assumes $2.50 per 1M input tokens across 1,000 crawls.
-- **Share links** — `#state=` values are validated on load: unknown modes or presets and non-numeric values fall back to defaults, and numbers are clamped to the slider ranges.
+- **Share links** — `#state=` carries the mode, preset and all five sliders (QPS, cache hit, read %, replicas, replication lag). Values are validated on load: unknown modes or presets and non-numeric values fall back to defaults, and numbers are clamped to the slider ranges.
 
 ## Quickstart
 
@@ -42,11 +42,13 @@ npm install
 npm run dev
 ```
 
-Run tests and build:
+Run tests and build (Node 22.12 or newer):
 
 ```bash
 npm test && npm run build
 ```
+
+Release notes: [CHANGELOG.md](CHANGELOG.md).
 
 ## Plugin Installation
 

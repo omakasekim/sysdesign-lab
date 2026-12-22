@@ -33,10 +33,10 @@ export default function App() {
   const preset = useMemo(() => ARCH_PRESETS.find((p) => p.id === presetId) ?? ARCH_PRESETS[0], [presetId]);
 
   const [qps, setQps] = useState<number>(initial?.qps ?? preset.defaultQps);
-  const [readPct, setReadPct] = useState(85);
+  const [readPct, setReadPct] = useState<number>(initial?.readPct ?? 85);
   const [cacheHitPct, setCacheHitPct] = useState<number>(initial?.cacheHit ?? 88);
   const [replicas, setReplicas] = useState<number>(initial?.replicas ?? 2);
-  const [replicationLagMs, setReplicationLagMs] = useState(45);
+  const [replicationLagMs, setReplicationLagMs] = useState<number>(initial?.lagMs ?? 45);
   const [selectedNodeId, setSelectedNodeId] = useState<string>(preset.nodes[0].id);
   const [burstPlaying, setBurstPlaying] = useState(false);
 
@@ -176,7 +176,7 @@ export default function App() {
       onModeChange={(id) => setMode(id as ModeId)}
       actions={paletteActions}
       exportBundle={exportBundle}
-      getShareState={() => ({ mode, presetId, qps, cacheHit: cacheHitPct, replicas })}
+      getShareState={() => ({ mode, presetId, qps, cacheHit: cacheHitPct, replicas, readPct, lagMs: replicationLagMs })}
       onResetView={resetView}
       onTogglePlay={() => mode === "canvas" && setBurstPlaying((b) => !b)}
       onStep={(dir) => mode === "canvas" && setQps((q) => Math.max(5000, Math.min(140000, q + dir * 5000)))}
