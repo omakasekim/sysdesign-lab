@@ -1,7 +1,7 @@
 ---
 name: sysdesign-lab
 description: >
-  Interactive distributed system traffic & M/M/1 bottleneck canvas, n8n workflow payload drift heatmap, and DNS/TLS 1.3 waterfall + Firecrawl Markdown token-savings tree.
+  Interactive distributed system traffic and bottleneck canvas (queueing approximation), n8n workflow latency and broken-reference check, and example DNS/TLS 1.3 waterfall + Firecrawl Markdown token-savings tree.
 license: MIT
 ---
 
@@ -26,9 +26,10 @@ Invoke `sysdesign-lab` whenever the user wants to analyze, debug, simulate, or v
 ## Operating Workflow
 1. **Local CLI / Companion Execution:**
    ```bash
-   node plugin/cli.mjs --demo --json
+   node plugin/cli.mjs simulate --preset url-shortener --qps 45000 --json
+   node plugin/cli.mjs n8n workflow.json --json
    ```
-   Run local distributed-systems capacity, n8n payload drift, and DNS/TLS diagnostics.
+   The first estimates capacity and p99 with a simple model, the second checks an exported n8n workflow (exit code 1: broken references). DNS/TLS figures exist only in the web page and are examples, not measurements.
 2. **Interactive Visual Inspection:**
    Direct the user to the zero-backend browser workbench at https://omakasekim.github.io/sysdesign-lab/ (supports URL-hash state sharing, built-in realistic presets, `Cmd/Ctrl + K` command palette, and JSON/Markdown/config exports).
 3. **Structured Output:**

@@ -109,16 +109,15 @@ export function WorkbenchShell({
 
   const shareSnapshot = async () => {
     const hash = encodeHashState(getShareState());
-    if (typeof window !== "undefined") {
-      window.history.replaceState(null, "", hash);
-      try {
-        await navigator.clipboard.writeText(window.location.href);
-      } catch {
-        /* ignore clipboard restrictions */
-      }
+    window.history.replaceState(null, "", hash);
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+    } catch {
+      showToast("Share link is in the address bar; copying it was not allowed");
+      return;
     }
     setCopiedShare(true);
-    showToast("Snapshot URL encoded into hash & copied");
+    showToast("Share link copied");
     setTimeout(() => setCopiedShare(false), 1800);
   };
 
@@ -129,6 +128,7 @@ export function WorkbenchShell({
       return;
     }
     const img = new Image();
+    const failed = () => showToast("The browser could not draw this picture; use SVG");
     const url = URL.createObjectURL(new Blob([svgText], { type: "image/svg+xml;charset=utf-8" }));
     img.onload = () => {
       const c = document.createElement("canvas");
@@ -140,13 +140,18 @@ export function WorkbenchShell({
         ctx.fillRect(0, 0, c.width, c.height);
         ctx.drawImage(img, 0, 0);
         c.toBlob((png) => {
-          if (png) triggerDownload(png, `${exportBundle.filenameBase}.png`, "image/png");
+          if (!png) return failed();
+          triggerDownload(png, `${exportBundle.filenameBase}.png`, "image/png");
+          showToast("Exported PNG image");
         });
       }
       URL.revokeObjectURL(url);
     };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      failed();
+    };
     img.src = url;
-    showToast("Exported PNG image");
   };
 
   const allActions = useMemo<PaletteAction[]>(() => {
@@ -189,12 +194,14 @@ export function WorkbenchShell({
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) {
         return;
       }
+      // Leave browser shortcuts such as Ctrl+R and Cmd+1 alone.
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === "?") {
         e.preventDefault();
         setHelpOpen((v) => !v);
       } else if (e.key === "r" || e.key === "R") {
         onResetView?.();
-      } else if (e.key === " " && onTogglePlay) {
+      } else if (e.key === " " && onTogglePlay && !(e.target instanceof HTMLButtonElement)) {
         e.preventDefault();
         onTogglePlay();
       } else if (e.key === "ArrowLeft" && onStep) {
@@ -353,9 +360,9 @@ export function WorkbenchShell({
               {[
                 ["⌘K / Ctrl+K", "Open Command Palette"],
                 ["1 / 2 / 3", "Switch Workbench Modes"],
-                ["R", "Reset / Fit Canvas View"],
-                ["Space", "Play / Pause Simulation or Replay"],
-                ["← / →", "Step Backward / Forward"],
+                ...(onResetView ? [["R", "Reset / Fit Canvas View"]] : []),
+                ...(onTogglePlay ? [["Space", "Play / Pause Simulation or Replay"]] : []),
+                ...(onStep ? [["← / →", "Step Backward / Forward"]] : []),
                 ["?", "Toggle Shortcuts Reference"],
                 ["Esc", "Close Active Modal / Drawer"],
               ].map(([k, d]) => (
@@ -467,7 +474,7 @@ export function WorkbenchShell({
                     <FileCode2 className="h-4 w-4 text-emerald-300" />
                     <div>
                       <div className="text-xs font-bold text-emerald-200">{exportBundle.codeLabel ?? "Generated Artifact"}</div>
-                      <div className="text-[11px] text-emerald-300/80">Production-ready generated file</div>
+                      <div className="text-[11px] text-emerald-300/80">Generated starting point; review before use</div>
                     </div>
                   </div>
                   <span className="font-mono text-[10px] uppercase text-emerald-200">{exportBundle.codeExt ?? "OUT"}</span>

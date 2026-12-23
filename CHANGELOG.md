@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- The command line tool now runs the engine: `simulate` for capacity and p99, `n8n` to check a workflow file. Before, it only printed the git branch and a link.
+- n8n: expressions and code that refer to a node which is not in the workflow are reported as breaking.
+
+### Fixed
+- End-to-end p99 counted the queue behind an async edge, and counted the database only by its cache-miss share although more than 1% of requests always reach it.
+- Advice was not always enough: "replicas + 2" could leave a tier saturated, and "cache hit ratio above 92%" was given even at 95% or when writes alone overload the database. Both are now computed.
+- The Terraform export used arguments that the AWS provider does not have.
+- n8n: every pasted HTTP or LLM node was reported as having a breaking `invoice.amount_cents` change. AI connections were ignored, sticky notes counted as nodes, disabled nodes had latency, and a connection could be drawn to the wrong node when an id equalled another node's name. Guessed latencies are marked.
+- The DNS/TLS panel showed a real Cloudflare address for any domain and did not say that its values are examples.
+- JSON export: `monthlySavingsUsd` was the figure for 1,000 crawls; it is now `savingsPer1kCrawlsUsd`.
+- Extension: the badge counted links instead of repositories, appeared on every GitHub page, and did not follow GitHub's in-page navigation. It now asks only for the `storage` permission.
+- Ctrl+R and Cmd+1 triggered the app's own shortcuts; Share and PNG export reported success even when they failed; Space on a focused button also started the ramp.
+
 ## 1.1.0 - 2026-12-22
 
 ### Fixed

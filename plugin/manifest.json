@@ -4,11 +4,7 @@
   "version": "1.1.0",
   "description": "Live QPS/bottleneck distributed system canvas, n8n workflow payload drift heatmap, and DNS/TLS/Firecrawl sitemap tracer",
   "permissions": [
-    "storage",
-    "activeTab"
-  ],
-  "host_permissions": [
-    "https://github.com/*"
+    "storage"
   ],
   "action": {
     "default_popup": "popup.html",

@@ -119,6 +119,21 @@ export const ARCH_PRESETS: ArchPreset[] = [
   },
 ];
 
+/** Utilisation from which a tier counts as degraded; recommendations aim below it. */
+const DEGRADED_PCT = 68;
+
+/** Ids of the tiers a request waits for: those reachable without crossing an async edge. */
+function requestPath(preset: ArchPreset): Set<string> {
+  const path = new Set([preset.nodes[0].id]);
+  for (const id of path) for (const e of preset.edges) if (e.from === id && e.kind === "sync") path.add(e.to);
+  return path;
+}
+
+/** Replicas that keep a scalable tier below the given utilisation. */
+function replicasFor(node: ArchNode, effectiveQps: number, belowPct: number): number {
+  return Math.floor((effectiveQps * 100) / (node.baseCapacityQps * belowPct)) + 1;
+}
+
 export function simulateArchitecture(preset: ArchPreset, params: SimParams): ArchSimulation {
   const readFrac = params.readPct / 100;
   const writeFrac = 1 - readFrac;
@@ -147,7 +162,7 @@ export function simulateArchitecture(preset: ArchPreset, params: SimParams): Arc
     const p99Ms = Number((node.baseLatencyMs * queueFactor * 1.45 + extraLag).toFixed(1));
 
     const status: NodeTelemetry["status"] =
-      saturationPct >= 88 ? "saturated" : saturationPct >= 68 ? "degraded" : "healthy";
+      saturationPct >= 88 ? "saturated" : saturationPct >= DEGRADED_PCT ? "degraded" : "healthy";
 
     telemetry[node.id] = { id: node.id, effectiveQps, capacityQps, saturationPct, p50Ms, p99Ms, status };
     if (saturationPct > maxSat) {
@@ -156,12 +171,10 @@ export function simulateArchitecture(preset: ArchPreset, params: SimParams): Arc
     }
   }
 
-  const syncNodes = preset.nodes.filter((n) => n.trafficShare !== "async");
-  const e2eP99Ms = Number(
-    syncNodes
-      .reduce((acc, n) => acc + telemetry[n.id].p99Ms * (n.trafficShare === "cache-miss" ? Math.max(0.15, missFrac) : 1), 0)
-      .toFixed(1)
-  );
+  // The slowest request waits for every tier on its path. Cache misses and writes are always more than
+  // 1% of the traffic here, so the database belongs to the p99 request in full.
+  const path = requestPath(preset);
+  const e2eP99Ms = Number(preset.nodes.reduce((acc, n) => acc + (path.has(n.id) ? telemetry[n.id].p99Ms : 0), 0).toFixed(1));
 
   const recommendations: string[] = [];
   const bnNode = preset.nodes.find((n) => n.id === bottleneckId);
@@ -169,15 +182,26 @@ export function simulateArchitecture(preset: ArchPreset, params: SimParams): Arc
     recommendations.push(
       `CRITICAL: ${bnNode.label} is at ${maxSat}% saturation (${telemetry[bottleneckId].effectiveQps.toLocaleString()} / ${telemetry[bottleneckId].capacityQps.toLocaleString()} QPS).`
     );
-    if (bnNode.role === "database") {
-      recommendations.push("Raise Redis cache hit ratio above 92% or introduce horizontal sharding + read replicas.");
-    } else if (bnNode.scalable) {
-      recommendations.push(`Scale ${bnNode.label} replicas from ${params.replicas} → ${params.replicas + 2} to restore p99 headroom.`);
+    if (maxSat > 100) {
+      recommendations.push("Demand exceeds capacity: queues keep growing, so the latencies shown (for 96% utilisation) are a lower limit.");
     }
-  } else if (maxSat >= 68 && bnNode) {
-    recommendations.push(`WARNING: ${bnNode.label} is approaching queueing cliff (${maxSat}% utilization). Pre-warm autoscaling.`);
+    if (bnNode.scalable) {
+      // One percent below the limit, because saturation is shown rounded.
+      const target = replicasFor(bnNode, telemetry[bottleneckId].effectiveQps, DEGRADED_PCT - 1);
+      recommendations.push(`Scale ${bnNode.label} replicas from ${params.replicas} → ${target} to restore p99 headroom.`);
+    } else if (bnNode.trafficShare === "cache-miss") {
+      const allowedMiss = ((DEGRADED_PCT - 1) / 100) * (bnNode.baseCapacityQps / params.qps) - writeFrac;
+      const hitPct = Math.ceil((1 - allowedMiss / readFrac) * 100);
+      recommendations.push(
+        allowedMiss > 0 && hitPct <= 99
+          ? `Raise the cache hit ratio from ${params.cacheHitPct}% to ${hitPct}%, or shard ${bnNode.label}.`
+          : `No cache hit ratio is enough at ${Math.round(writeFrac * 100)}% writes: shard ${bnNode.label} or batch the writes.`
+      );
+    }
+  } else if (maxSat >= DEGRADED_PCT && bnNode) {
+    recommendations.push(`WARNING: ${bnNode.label} is approaching queueing cliff (${maxSat}% utilization). ${bnNode.scalable ? "Add replicas before the next peak." : "It does not scale out: reduce its load or give it more capacity."}`);
   } else {
-    recommendations.push(`HEALTHY: All tiers operating below 68% saturation with ${e2eP99Ms}ms composite p99 latency.`);
+    recommendations.push(`HEALTHY: All tiers operating below ${DEGRADED_PCT}% saturation with ${e2eP99Ms}ms composite p99 latency.`);
   }
   if (params.replicationLagMs > 120) {
     recommendations.push(`Replication lag (${params.replicationLagMs}ms) risks read-your-own-writes staleness — pin post-write reads to primary.`);
@@ -190,6 +214,47 @@ export function simulateArchitecture(preset: ArchPreset, params: SimParams): Arc
     bottleneckSaturationPct: maxSat,
     recommendations,
   };
+}
+
+/** Terraform (AWS provider) target tracking for every scalable compute and gateway tier, as ECS services. */
+export function generateAutoscalingTf(preset: ArchPreset, params: SimParams): string {
+  const sim = simulateArchitecture(preset, params);
+  const tiers = preset.nodes.filter((n) => n.scalable && (n.role === "compute" || n.role === "gateway"));
+  const resources = tiers.map((n) => {
+    const id = n.id.replace(/-/g, "_");
+    const max = Math.max(params.replicas * 3, replicasFor(n, sim.nodes[n.id].effectiveQps, 65));
+    return `# ${n.label}
+resource "aws_appautoscaling_target" "${id}" {
+  min_capacity       = ${params.replicas}
+  max_capacity       = ${max}
+  resource_id        = "service/\${var.ecs_cluster}/${n.id}"
+  scalable_dimension = "ecs:service:DesiredCount"
+  service_namespace  = "ecs"
+}
+
+resource "aws_appautoscaling_policy" "${id}" {
+  name               = "${preset.id}-${n.id}-cpu"
+  policy_type        = "TargetTrackingScaling"
+  resource_id        = aws_appautoscaling_target.${id}.resource_id
+  scalable_dimension = aws_appautoscaling_target.${id}.scalable_dimension
+  service_namespace  = aws_appautoscaling_target.${id}.service_namespace
+
+  target_tracking_scaling_policy_configuration {
+    target_value = 65
+
+    predefined_metric_specification {
+      predefined_metric_type = "ECSServiceAverageCPUUtilization"
+    }
+  }
+}
+`;
+  });
+  return `# Generated by sysdesign-lab for ${preset.name}: a starting point, set the names of your own ECS services.
+variable "ecs_cluster" {
+  type = string
+}
+
+${resources.join("\n")}`;
 }
 
 export type WorkbenchMode = "canvas" | "n8n" | "crawl";
@@ -249,6 +314,12 @@ export function sanitizeShareState(raw: unknown): Partial<ShareState> {
   return out;
 }
 
+export interface DriftField {
+  field: string;
+  status: "breaking" | "added" | "ok";
+  detail: string;
+}
+
 export interface N8nNodeAnalysis {
   id: string;
   name: string;
@@ -256,8 +327,10 @@ export interface N8nNodeAnalysis {
   x: number;
   y: number;
   avgMs: number;
+  /** True when the JSON has no usable avgMs and the value is a guess from the node type. */
+  estimated: boolean;
   retryRisk: "low" | "medium" | "high";
-  driftFields: Array<{ field: string; status: "breaking" | "added" | "ok"; detail: string }>;
+  driftFields: DriftField[];
 }
 
 export interface N8nWorkflowReport {
@@ -274,8 +347,11 @@ export const SAMPLE_N8N_JSON = JSON.stringify(
     nodes: [
       { id: "wh", name: "Stripe Webhook", type: "n8n-nodes-base.webhook", avgMs: 18, retryRisk: "low" },
       { id: "norm", name: "Normalize Payload", type: "n8n-nodes-base.code", avgMs: 12, retryRisk: "low" },
-      { id: "llm", name: "Classify Tier (LLM)", type: "n8n-nodes-langchain.lmChat", avgMs: 1420, retryRisk: "high" },
-      { id: "pg", name: "Upsert Customer DB", type: "n8n-nodes-base.postgres", avgMs: 64, retryRisk: "medium" },
+      { id: "llm", name: "Classify Tier (LLM)", type: "n8n-nodes-langchain.lmChat", avgMs: 1420, retryRisk: "high", driftFields: [
+        { field: "customer.plan_tier", status: "ok", detail: "string enum preserved" },
+        { field: "invoice.amount_cents", status: "breaking", detail: "renamed to amount_minor in v2025-10" },
+      ] },
+      { id: "pg", name: "Upsert Customer DB", type: "n8n-nodes-base.postgres", avgMs: 64, retryRisk: "medium", driftFields: [{ field: "metadata.risk_score", status: "added", detail: "nullable float column added" }] },
       { id: "slack", name: "Alert #revenue", type: "n8n-nodes-base.slack", avgMs: 210, retryRisk: "medium" },
     ],
     connections: [
@@ -303,6 +379,32 @@ const INVALID_N8N_REPORT: N8nWorkflowReport = {
   breakingCount: 0,
 };
 
+const DRIFT_STATUSES: ReadonlyArray<DriftField["status"]> = ["breaking", "added", "ok"];
+
+/** Drift entries written into the JSON by hand or by a tool; n8n itself exports none. */
+function declaredDrift(raw: unknown): DriftField[] {
+  return (Array.isArray(raw) ? raw.slice(0, 50) : []).flatMap((d) => {
+    const field = asText(d?.field);
+    const status = DRIFT_STATUSES.find((s) => s === d?.status);
+    return field !== undefined && status ? [{ field, status, detail: asText(d.detail) ?? "" }] : [];
+  });
+}
+
+/** Names of the nodes that a node's expressions and code read from. */
+function referencedNodes(parameters: unknown): Set<string> {
+  const names = new Set<string>();
+  const stack: Array<[key: string, value: unknown]> = [["", parameters]];
+  while (stack.length > 0) {
+    const [key, value] = stack.pop()!;
+    if (value && typeof value === "object") {
+      for (const entry of Object.entries(value).reverse()) stack.push(entry);
+    } else if (typeof value === "string" && (value.startsWith("=") || key === "jsCode" || key === "functionCode")) {
+      for (const m of value.matchAll(/(?:\$\(|\$node\[|\$items\()\s{0,9}(?:"([^"\\\n]{1,200})"|'([^'\\\n]{1,200})'|`([^`\\\n$]{1,200})`)/g)) names.add(m[1] ?? m[2] ?? m[3]);
+    }
+  }
+  return names;
+}
+
 /**
  * Analyzes pasted n8n workflow JSON. The text is untrusted: every field that
  * reaches the UI is coerced to a string or a finite number (an object rendered
@@ -323,29 +425,29 @@ export function analyzeN8nWorkflow(jsonText: string): N8nWorkflowReport {
 
   const rawNodes = (Array.isArray(wf.nodes) ? wf.nodes : [])
     .filter((n): n is Record<string, unknown> => !!n && typeof n === "object" && !Array.isArray(n))
+    .filter((n) => n.type !== "n8n-nodes-base.stickyNote")
     .slice(0, MAX_N8N_NODES);
+  const nodeNames = new Set(rawNodes.map((n) => asText(n.name)));
   const usedIds = new Set<string>();
   const nodes: N8nNodeAnalysis[] = rawNodes.map((n, idx) => {
     const name = asText(n.name) ?? `Node ${idx + 1}`;
     const type = asText(n.type) ?? "n8n-nodes-base.function";
     const isLlm = /llm|langchain|openai|http/i.test(type + name);
     const isDb = /postgres|mysql|mongo|supabase/i.test(type + name);
-    const avgMs =
+    const measured =
       typeof n.avgMs === "number" && Number.isFinite(n.avgMs) && n.avgMs >= 0 && n.avgMs <= 86_400_000
         ? n.avgMs
-        : isLlm ? 1280 : isDb ? 75 : 24;
+        : undefined;
+    const avgMs = n.disabled === true ? 0 : measured ?? (isLlm ? 1280 : isDb ? 75 : 24);
     const retryRisk = RETRY_RISKS.find((r) => r === n.retryRisk) ?? (isLlm ? "high" : isDb ? "medium" : "low");
-    const driftFields: N8nNodeAnalysis["driftFields"] = isLlm
-      ? [
-          { field: "customer.plan_tier", status: "ok", detail: "string enum preserved" },
-          { field: "invoice.amount_cents", status: "breaking", detail: "renamed to amount_minor in v2025-10" },
-        ]
-      : isDb
-        ? [
-            { field: "upsert_key.stripe_id", status: "ok", detail: "unique constraint matched" },
-            { field: "metadata.risk_score", status: "added", detail: "nullable float column added" },
-          ]
-        : [{ field: "event.id", status: "ok", detail: "idempotency token present" }];
+    const driftFields = declaredDrift(n.driftFields);
+    for (const ref of referencedNodes(n.parameters)) {
+      driftFields.push(
+        nodeNames.has(ref)
+          ? { field: ref, status: "ok", detail: "referenced node exists" }
+          : { field: ref, status: "breaking", detail: "expression refers to a node that is not in this workflow" }
+      );
+    }
 
     const baseId = asText(n.id) ?? name;
     let id = baseId;
@@ -359,21 +461,22 @@ export function analyzeN8nWorkflow(jsonText: string): N8nWorkflowReport {
       x: 60 + (idx % 3) * 245,
       y: 80 + Math.floor(idx / 3) * 150,
       avgMs,
+      estimated: n.disabled !== true && measured === undefined,
       retryRisk,
       driftFields,
     };
   });
 
-  // n8n connections reference nodes by name; array-style ones by id or name.
-  const resolve = (ref: unknown) => {
-    const key = asText(ref);
-    return key === undefined ? undefined : nodes.find((n) => n.id === key) ?? nodes.find((n) => n.name === key);
-  };
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const byName = new Map([...nodes].reverse().map((n) => [n.name, n]));
   const edges: Array<{ from: string; to: string }> = [];
   const edgeKeys = new Set<string>();
-  const addEdge = (from: unknown, to: unknown) => {
-    const src = resolve(from);
-    const dst = resolve(to);
+  // n8n exports refer to nodes by name; the array style refers to them by id or name.
+  const addEdge = (from: unknown, to: unknown, lookup: Array<Map<string, N8nNodeAnalysis>>) => {
+    const [src, dst] = [from, to].map((ref) => {
+      const key = asText(ref);
+      return key === undefined ? undefined : lookup[0].get(key) ?? lookup[1].get(key);
+    });
     if (!src || !dst) return;
     const key = `${src.id}\u0000${dst.id}`;
     if (edgeKeys.has(key)) return;
@@ -383,16 +486,14 @@ export function analyzeN8nWorkflow(jsonText: string): N8nWorkflowReport {
   const conns = wf.connections;
   if (Array.isArray(conns)) {
     for (const c of conns) {
-      if (c && typeof c === "object") addEdge((c as Record<string, unknown>).from, (c as Record<string, unknown>).to);
+      if (c && typeof c === "object") addEdge((c as Record<string, unknown>).from, (c as Record<string, unknown>).to, [byId, byName]);
     }
   } else if (conns && typeof conns === "object") {
     for (const [srcName, cfg] of Object.entries(conns as Record<string, unknown>)) {
-      const main = cfg && typeof cfg === "object" ? (cfg as Record<string, unknown>).main : undefined;
-      if (!Array.isArray(main)) continue;
-      for (const branch of main) {
-        if (!Array.isArray(branch)) continue;
-        for (const target of branch) {
-          if (target && typeof target === "object") addEdge(srcName, (target as Record<string, unknown>).node);
+      // "main" and the AI kinds such as "ai_languageModel" and "ai_tool".
+      for (const outputs of Object.values(cfg && typeof cfg === "object" ? cfg : {})) {
+        for (const target of Array.isArray(outputs) ? outputs.flat() : []) {
+          if (target && typeof target === "object") addEdge(srcName, (target as Record<string, unknown>).node, [byName, byId]);
         }
       }
     }
@@ -426,21 +527,24 @@ export interface SitemapNode {
   status: "indexed" | "pruned";
 }
 
+/** An example of the steps before a first request. Nothing is looked up; address and timings are placeholders. */
 export function traceDnsAndTls(domain: string): DnsHop[] {
   const clean =
     domain
       .trim()
       .replace(/^https?:\/\//i, "")
       .split(/[/?#]/)[0]
+      .replace(/^.*@/, "")
       .replace(/:\d+$/, "")
+      .replace(/\.+$/, "")
       .toLowerCase() || "api.omakasekim.dev";
   const tld = clean.split(".").pop() || "dev";
   return [
     { stage: "1. Recursive Resolver Cache", server: "1.1.1.1 (Anycast)", record: `MISS ${clean}`, ms: 4, ttl: 0 },
     { stage: "2. Root Nameserver", server: "a.root-servers.net", record: `NS .${tld}`, ms: 16, ttl: 172800 },
-    { stage: "3. TLD Nameserver", server: `ns1.nic.${tld}`, record: `NS cloudflare`, ms: 19, ttl: 86400 },
-    { stage: "4. Authoritative Answer", server: "ns3.cloudflare.com", record: `A 104.21.48.19`, ms: 11, ttl: 300 },
-    { stage: "5. TCP 3-Way Handshake", server: "104.21.48.19:443", record: "SYN / SYN-ACK / ACK", ms: 14, ttl: 0 },
+    { stage: "3. TLD Nameserver", server: `servers of .${tld}`, record: `NS of ${clean}`, ms: 19, ttl: 86400 },
+    { stage: "4. Authoritative Answer", server: `name server of ${clean}`, record: "A 192.0.2.10 (example)", ms: 11, ttl: 300 },
+    { stage: "5. TCP 3-Way Handshake", server: "192.0.2.10:443", record: "SYN / SYN-ACK / ACK", ms: 14, ttl: 0 },
     { stage: "6. TLS 1.3 + ALPN h2", server: "X25519 + AES-256-GCM", record: "1-RTT Cert Verified", ms: 21, ttl: 0 },
   ];
 }
@@ -460,6 +564,6 @@ export function computeFirecrawlSavings(pages: SitemapNode[]) {
   const mdTotal = included.reduce((a, b) => a + b.markdownTokens, 0);
   const savedPct = rawTotal > 0 ? Math.round(((rawTotal - mdTotal) / rawTotal) * 100) : 0;
   // Estimate at $2.50 / 1M input tokens scaled to 1,000 crawls
-  const monthlySavingsUsd = Number((((rawTotal - mdTotal) * 1000) / 1_000_000 * 2.5).toFixed(2));
-  return { rawTotal, mdTotal, savedPct, monthlySavingsUsd, pageCount: included.length };
+  const savingsPer1kCrawlsUsd = Number((((rawTotal - mdTotal) * 1000) / 1_000_000 * 2.5).toFixed(2));
+  return { rawTotal, mdTotal, savedPct, savingsPer1kCrawlsUsd, pageCount: included.length };
 }
