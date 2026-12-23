@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.0 - 2026-12-24
 
 ### Added
 - The command line tool now runs the engine: `simulate` for capacity and p99, `n8n` to check a workflow file. Before, it only printed the git branch and a link.
