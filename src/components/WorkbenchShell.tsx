@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import {
   Check,
   Command,
@@ -77,6 +77,19 @@ function triggerDownload(content: BlobPart, filename: string, mime: string) {
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
 }
 
+/** Pixels of the PNG per unit of the SVG, so that text stays sharp on slides and high-density screens. */
+const PNG_SCALE = 2;
+
+/** Whether a key pressed on this element belongs to the element and not to the shortcuts. */
+function ownsKey(target: EventTarget | null, key: string): boolean {
+  if (target instanceof HTMLInputElement) {
+    if (target.type === "range") return key.startsWith("Arrow");
+    return !["checkbox", "radio", "button"].includes(target.type) || key === " ";
+  }
+  if (target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return true;
+  return target instanceof HTMLButtonElement && key === " ";
+}
+
 export function WorkbenchShell({
   name,
   subtitle,
@@ -97,15 +110,33 @@ export function WorkbenchShell({
 }: WorkbenchShellProps) {
   const [cmdOpen, setCmdOpen] = useState(false);
   const [cmdQuery, setCmdQuery] = useState("");
+  const [cmdIndex, setCmdIndex] = useState(0);
   const [helpOpen, setHelpOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [copiedShare, setCopiedShare] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
+  const toastTimer = useRef<ReturnType<typeof setTimeout>>();
   const showToast = (msg: string) => {
+    clearTimeout(toastTimer.current);
     setToast(msg);
-    setTimeout(() => setToast(null), 2200);
+    toastTimer.current = setTimeout(() => setToast(null), 2200);
   };
+
+  const openPalette = () => {
+    setCmdOpen(true);
+    setCmdQuery("");
+    setCmdIndex(0);
+  };
+
+  // A share link opened in a tab that already shows the page changes only the part after "#".
+  useEffect(() => {
+    const onHash = () => {
+      if (decodeHashState()) window.location.reload();
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
 
   const shareSnapshot = async () => {
     const hash = encodeHashState(getShareState());
@@ -132,13 +163,13 @@ export function WorkbenchShell({
     const url = URL.createObjectURL(new Blob([svgText], { type: "image/svg+xml;charset=utf-8" }));
     img.onload = () => {
       const c = document.createElement("canvas");
-      c.width = img.width || 1200;
-      c.height = img.height || 700;
+      c.width = (img.width || 1200) * PNG_SCALE;
+      c.height = (img.height || 700) * PNG_SCALE;
       const ctx = c.getContext("2d");
       if (ctx) {
         ctx.fillStyle = "#070B14";
         ctx.fillRect(0, 0, c.width, c.height);
-        ctx.drawImage(img, 0, 0);
+        ctx.drawImage(img, 0, 0, c.width, c.height);
         c.toBlob((png) => {
           if (!png) return failed();
           triggerDownload(png, `${exportBundle.filenameBase}.png`, "image/png");
@@ -181,8 +212,8 @@ export function WorkbenchShell({
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        setCmdOpen((v) => !v);
-        setCmdQuery("");
+        if (cmdOpen) setCmdOpen(false);
+        else openPalette();
         return;
       }
       if (e.key === "Escape") {
@@ -191,17 +222,19 @@ export function WorkbenchShell({
         setExportOpen(false);
         return;
       }
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) {
-        return;
-      }
+      if (ownsKey(e.target, e.key)) return;
       // Leave browser shortcuts such as Ctrl+R and Cmd+1 alone.
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === "?") {
         e.preventDefault();
         setHelpOpen((v) => !v);
-      } else if (e.key === "r" || e.key === "R") {
+        return;
+      }
+      // Nothing may change behind an open dialog.
+      if (cmdOpen || helpOpen || exportOpen) return;
+      if (e.key === "r" || e.key === "R") {
         onResetView?.();
-      } else if (e.key === " " && onTogglePlay && !(e.target instanceof HTMLButtonElement)) {
+      } else if (e.key === " " && onTogglePlay) {
         e.preventDefault();
         onTogglePlay();
       } else if (e.key === "ArrowLeft" && onStep) {
@@ -215,10 +248,29 @@ export function WorkbenchShell({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [modes, onModeChange, onResetView, onTogglePlay, onStep]);
+  }, [modes, onModeChange, onResetView, onTogglePlay, onStep, cmdOpen, helpOpen, exportOpen]);
+
+  const runAction = (action: PaletteAction | undefined) => {
+    if (!action) return;
+    action.run();
+    setCmdOpen(false);
+  };
+
+  const onPaletteKey = (e: ReactKeyboardEvent) => {
+    // Enter that only finishes a word in a Korean, Japanese or Chinese keyboard is not a choice.
+    if (e.nativeEvent.isComposing) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const step = e.key === "ArrowDown" ? 1 : -1;
+      setCmdIndex((i) => Math.max(0, Math.min(filteredActions.length - 1, i + step)));
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      runAction(filteredActions[cmdIndex]);
+    }
+  };
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-[#070B14] text-slate-100">
+    <div className="flex h-screen h-dvh flex-col overflow-hidden bg-[#070B14] text-slate-100">
       <header className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#1E293B] bg-[#0F172A] px-4 py-2.5">
         <div className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-2.5">
@@ -247,6 +299,7 @@ export function WorkbenchShell({
               <button
                 key={m.id}
                 type="button"
+                aria-pressed={activeMode === m.id}
                 onClick={() => onModeChange(m.id)}
                 className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition ${
                   activeMode === m.id ? "bg-slate-800 text-slate-50 shadow-sm" : "text-slate-400 hover:text-slate-200"
@@ -263,10 +316,7 @@ export function WorkbenchShell({
           {headerExtra}
           <button
             type="button"
-            onClick={() => {
-              setCmdOpen(true);
-              setCmdQuery("");
-            }}
+            onClick={openPalette}
             className="inline-flex items-center gap-1.5 rounded-lg border border-[#1E293B] bg-[#070B14] px-2.5 py-1 font-mono text-[11px] text-slate-300 hover:border-slate-500"
             title="Open Command Palette (Cmd/Ctrl+K)"
           >
@@ -305,7 +355,7 @@ export function WorkbenchShell({
       <div className="relative flex flex-1 flex-col overflow-hidden">{children}</div>
 
       {toast && (
-        <div className="fixed bottom-5 right-5 z-50 rounded-xl border border-emerald-500/40 bg-[#0F172A]/95 px-3.5 py-2 font-mono text-xs text-emerald-300 shadow-2xl backdrop-blur">
+        <div role="status" className="fixed bottom-5 right-5 z-50 rounded-xl border border-emerald-500/40 bg-[#0F172A]/95 px-3.5 py-2 font-mono text-xs text-emerald-300 shadow-2xl backdrop-blur">
           {toast}
         </div>
       )}
@@ -313,28 +363,33 @@ export function WorkbenchShell({
       {/* Command Palette */}
       {cmdOpen && (
         <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/70 pt-20 backdrop-blur-sm" onClick={() => setCmdOpen(false)}>
-          <div onClick={(e) => e.stopPropagation()} className="w-full max-w-lg overflow-hidden rounded-2xl border border-slate-700 bg-[#070B14] shadow-2xl">
+          <div role="dialog" aria-modal="true" aria-label="Command palette" onClick={(e) => e.stopPropagation()} className="w-full max-w-lg overflow-hidden rounded-2xl border border-slate-700 bg-[#070B14] shadow-2xl">
             <div className="flex items-center gap-2 border-b border-[#1E293B] bg-[#0F172A] px-4 py-3">
               <Command className="h-4 w-4 text-cyan-400" />
               <input
                 autoFocus
                 value={cmdQuery}
-                onChange={(e) => setCmdQuery(e.target.value)}
+                onChange={(e) => {
+                  setCmdQuery(e.target.value);
+                  setCmdIndex(0);
+                }}
+                onKeyDown={onPaletteKey}
+                aria-label="Command"
                 placeholder="Type a command, preset, or mode..."
                 className="flex-1 bg-transparent font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none"
               />
-              <button type="button" onClick={() => setCmdOpen(false)} className="text-slate-400 hover:text-slate-100"><X className="h-4 w-4" /></button>
+              <button type="button" onClick={() => setCmdOpen(false)} aria-label="Close" className="text-slate-400 hover:text-slate-100"><X className="h-4 w-4" /></button>
             </div>
             <div className="max-h-80 overflow-y-auto p-2 space-y-1">
-              {filteredActions.map((a) => (
+              {filteredActions.length === 0 && <p className="px-3 py-2 text-xs text-slate-400">No command matches.</p>}
+              {filteredActions.map((a, i) => (
                 <button
                   key={a.id}
+                  ref={i === cmdIndex ? (el) => el?.scrollIntoView({ block: "nearest" }) : undefined}
                   type="button"
-                  onClick={() => {
-                    a.run();
-                    setCmdOpen(false);
-                  }}
-                  className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs hover:bg-[#0F172A]"
+                  aria-current={i === cmdIndex || undefined}
+                  onClick={() => runAction(a)}
+                  className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs hover:bg-[#0F172A] ${i === cmdIndex ? "bg-[#0F172A] ring-1 ring-cyan-500/50" : ""}`}
                 >
                   <div>
                     <span className="mr-2 rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300">{a.group}</span>
@@ -351,10 +406,10 @@ export function WorkbenchShell({
       {/* Keyboard Shortcuts Modal */}
       {helpOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm" onClick={() => setHelpOpen(false)}>
-          <div onClick={(e) => e.stopPropagation()} className="w-full max-w-md rounded-2xl border border-slate-700 bg-[#0F172A] p-5 shadow-2xl">
+          <div role="dialog" aria-modal="true" aria-label="Keyboard shortcuts" onClick={(e) => e.stopPropagation()} className="w-full max-w-md rounded-2xl border border-slate-700 bg-[#0F172A] p-5 shadow-2xl">
             <div className="flex items-center justify-between border-b border-[#1E293B] pb-3">
               <h2 className="text-sm font-bold text-slate-50">Keyboard Shortcuts</h2>
-              <button type="button" onClick={() => setHelpOpen(false)} className="text-slate-400 hover:text-slate-100"><X className="h-4 w-4" /></button>
+              <button type="button" onClick={() => setHelpOpen(false)} aria-label="Close" className="text-slate-400 hover:text-slate-100"><X className="h-4 w-4" /></button>
             </div>
             <div className="mt-3 space-y-2 font-mono text-xs">
               {[
@@ -379,13 +434,13 @@ export function WorkbenchShell({
       {/* Multi-Format Export Drawer */}
       {exportOpen && (
         <div className="fixed inset-0 z-50 flex justify-end bg-black/65 backdrop-blur-sm" onClick={() => setExportOpen(false)}>
-          <div onClick={(e) => e.stopPropagation()} className="flex h-full w-full max-w-md flex-col border-l border-[#1E293B] bg-[#0F172A] p-5 shadow-2xl">
+          <div role="dialog" aria-modal="true" aria-label="Export" onClick={(e) => e.stopPropagation()} className="flex h-full w-full max-w-md flex-col border-l border-[#1E293B] bg-[#0F172A] p-5 shadow-2xl">
             <div className="flex items-center justify-between border-b border-[#1E293B] pb-3">
               <div>
                 <h2 className="text-sm font-bold text-slate-50">Multi-Format Export Drawer</h2>
                 <p className="text-[11px] text-slate-400">Export graphs, reports, and generated artifacts cleanly.</p>
               </div>
-              <button type="button" onClick={() => setExportOpen(false)} className="text-slate-400 hover:text-slate-100"><X className="h-4 w-4" /></button>
+              <button type="button" onClick={() => setExportOpen(false)} aria-label="Close" className="text-slate-400 hover:text-slate-100"><X className="h-4 w-4" /></button>
             </div>
 
             <div className="mt-4 flex-1 space-y-2.5 overflow-y-auto">
@@ -416,7 +471,7 @@ export function WorkbenchShell({
                     <div className="flex items-center gap-3">
                       <ImageIcon className="h-4 w-4 text-emerald-400" />
                       <div>
-                        <div className="text-xs font-bold text-slate-100">High-Res Raster (.png)</div>
+                        <div className="text-xs font-bold text-slate-100">High-Res Raster (.png, 2×)</div>
                         <div className="text-[11px] text-slate-400">Ready for GitHub PRs, slides, and docs</div>
                       </div>
                     </div>
