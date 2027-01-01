@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.2.1 - 2027-01-02
+
+### Fixed
+- On a phone the traffic canvas was squeezed into a strip beside the sliders. The sliders now stand below it, and the canvas keeps a readable size and scrolls.
+- Advice named only the worst tier. At 110,000 QPS the URL shortener reported Postgres and said nothing about the redirect service at 172%. Every overloaded tier is now listed, each with a way out.
+- n8n: `$('h1')` in code that defines its own `$`, as with cheerio, was reported as a missing node, and so was every reference to a node after the first 500. The page now says when it lists only the first 500 nodes.
+- The bars of the DNS/TLS waterfall did not start where the step before ended, and the last one was cut off.
+- Tiers could not be selected with the keyboard.
+- The command palette could not run a command with the keyboard. Arrow keys and Enter now work. Shortcuts no longer change the page behind an open dialog, and they keep working after a slider was used.
+- A share link opened in a tab that already shows the page did nothing.
+- Extension: uploaded pictures and other pages of GitHub were counted as repositories, the switch reached only the tab in front, and the version number had stayed at 1.1.0.
+
+### Changed
+- PNG exports have twice the resolution.
+
 ## 1.2.0 - 2026-12-24
 
 ### Added
