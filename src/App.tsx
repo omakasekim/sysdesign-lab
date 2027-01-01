@@ -55,6 +55,7 @@ export default function App() {
 
   const n8nReport = useMemo(() => analyzeN8nWorkflow(n8nJson), [n8nJson]);
   const dnsHops = useMemo(() => traceDnsAndTls(domainInput), [domainInput]);
+  const totalMs = dnsHops.reduce((sum, hop) => sum + hop.ms, 0);
   const crawlStats = useMemo(() => computeFirecrawlSavings(sitemap), [sitemap]);
 
   useEffect(() => {
@@ -191,8 +192,8 @@ export default function App() {
       }
     >
       {mode === "canvas" && (
-        <div className="flex flex-1 overflow-hidden">
-          <div className="flex flex-1 flex-col overflow-hidden">
+        <div className="flex flex-1 flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
+          <div className="flex shrink-0 flex-col lg:min-w-0 lg:flex-1 lg:shrink lg:overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E293B] bg-[#0B1120] px-4 py-2">
               <div className="flex flex-wrap gap-1.5">
                 {ARCH_PRESETS.map((p) => (
@@ -219,12 +220,13 @@ export default function App() {
                   {burstPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
                   {burstPlaying ? "Pause Ramp" : "Traffic Ramp"}
                 </button>
-                <button type="button" onClick={resetView} className="rounded-lg border border-[#1E293B] bg-[#070B14] p-1.5 text-slate-300 hover:border-slate-500"><RotateCcw className="h-3.5 w-3.5" /></button>
+                <button type="button" aria-label="Reset the controls" onClick={resetView} className="rounded-lg border border-[#1E293B] bg-[#070B14] p-1.5 text-slate-300 hover:border-slate-500"><RotateCcw className="h-3.5 w-3.5" /></button>
               </div>
             </div>
 
-            <div className="relative flex-1 overflow-hidden bg-[#070B14]">
-              <svg className="h-full w-full" viewBox="0 0 960 470">
+            {/* On a phone the canvas keeps a readable size and scrolls under the finger */}
+            <div className="relative overflow-x-auto bg-[#070B14] lg:min-h-0 lg:flex-1 lg:overflow-hidden">
+              <svg className="h-[400px] w-[820px] lg:h-full lg:w-full" viewBox="0 0 960 470">
                 <defs>
                   <pattern id="sd-grid" width="32" height="32" patternUnits="userSpaceOnUse">
                     <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#1E293B" strokeOpacity="0.35" />
@@ -274,6 +276,16 @@ export default function App() {
                       key={node.id}
                       transform={`translate(${node.x}, ${node.y})`}
                       onClick={() => setSelectedNodeId(node.id)}
+                      onKeyDown={(e) => {
+                        if (e.key !== "Enter" && e.key !== " ") return;
+                        e.preventDefault();
+                        e.stopPropagation(); // Space elsewhere starts the traffic ramp
+                        setSelectedNodeId(node.id);
+                      }}
+                      role="button"
+                      tabIndex={0}
+                      aria-pressed={isSel}
+                      aria-label={`${node.label}, ${t.saturationPct}% saturation, ${t.status}`}
                       className="cursor-pointer"
                     >
                       <rect
@@ -313,7 +325,7 @@ export default function App() {
           </div>
 
           {/* Right Workload Sliders + Node Telemetry */}
-          <aside className="w-80 shrink-0 overflow-y-auto border-l border-[#1E293B] bg-[#0F172A] p-4 space-y-4">
+          <aside className="w-full shrink-0 border-t border-[#1E293B] bg-[#0F172A] p-4 space-y-4 lg:w-80 lg:overflow-y-auto lg:border-l lg:border-t-0">
             <div>
               <h3 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-400">
                 <Server className="h-3.5 w-3.5 text-cyan-400" /> Live Traffic Controls
@@ -364,11 +376,12 @@ export default function App() {
                 <h2 className="flex items-center gap-2 text-sm font-bold text-slate-100">
                   <Workflow className="h-4 w-4 text-amber-400" /> n8n Workflow JSON Input
                 </h2>
-                <span className="font-mono text-xs text-slate-400">{n8nReport.nodes.length} nodes · {n8nReport.nodes.some((n) => n.estimated) ? "~" : ""}{n8nReport.totalLatencyMs}ms</span>
+                <span className="font-mono text-xs text-slate-400">{n8nReport.nodes.length < n8nReport.totalNodes ? `first ${n8nReport.nodes.length} of ${n8nReport.totalNodes}` : n8nReport.nodes.length} nodes · {n8nReport.nodes.some((n) => n.estimated) ? "~" : ""}{n8nReport.totalLatencyMs}ms</span>
               </div>
               <textarea
                 value={n8nJson}
                 onChange={(e) => setN8nJson(e.target.value)}
+                aria-label="n8n workflow JSON"
                 rows={16}
                 className="mt-3 w-full rounded-xl border border-[#1E293B] bg-[#070B14] p-3 font-mono text-[11px] text-slate-200 focus:border-cyan-500 focus:outline-none"
               />
@@ -438,25 +451,26 @@ export default function App() {
                 <input
                   value={domainInput}
                   onChange={(e) => setDomainInput(e.target.value)}
-                  className="flex-1 rounded-lg border border-[#1E293B] bg-[#070B14] px-3 py-1.5 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"
+                  aria-label="Domain"
+                  className="min-w-0 flex-1 rounded-lg border border-[#1E293B] bg-[#070B14] px-3 py-1.5 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"
                 />
                 <span className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-3 py-1.5 font-mono text-xs text-cyan-300">
-                  Total {dnsHops.reduce((a, b) => a + b.ms, 0)}ms
+                  Total {totalMs}ms
                 </span>
               </div>
               <div className="mt-4 space-y-2">
-                {dnsHops.map((hop, idx) => (
+                {dnsHops.map((hop) => (
                   <div key={hop.stage} className="rounded-xl border border-[#1E293B] bg-[#070B14] p-3">
                     <div className="flex items-center justify-between font-mono text-xs">
                       <span className="font-semibold text-slate-100">{hop.stage}</span>
                       <span className="text-cyan-300">{hop.ms}ms</span>
                     </div>
-                    <div className="mt-1 flex items-center justify-between font-mono text-[11px] text-slate-400">
-                      <span>{hop.server}</span>
-                      <span className="text-emerald-300">{hop.record}</span>
+                    <div className="mt-1 flex items-center justify-between gap-3 font-mono text-[11px] text-slate-400">
+                      <span className="min-w-0 break-all">{hop.server}</span>
+                      <span className="min-w-0 break-all text-right text-emerald-300">{hop.record}</span>
                     </div>
                     <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
-                      <div className="h-full rounded-full bg-cyan-400" style={{ width: `${Math.min(100, hop.ms * 3.8)}%`, marginLeft: `${idx * 8}%` }} />
+                      <div className="h-full rounded-full bg-cyan-400" style={{ width: `${(hop.ms / totalMs) * 100}%`, marginLeft: `${(hop.startMs / totalMs) * 100}%` }} />
                     </div>
                   </div>
                 ))}

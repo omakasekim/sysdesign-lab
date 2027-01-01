@@ -176,27 +176,34 @@ export function simulateArchitecture(preset: ArchPreset, params: SimParams): Arc
   const path = requestPath(preset);
   const e2eP99Ms = Number(preset.nodes.reduce((acc, n) => acc + (path.has(n.id) ? telemetry[n.id].p99Ms : 0), 0).toFixed(1));
 
+  /** How to bring a saturated tier back below the limit. */
+  const advice = (node: ArchNode): string => {
+    if (node.scalable) {
+      // One percent below the limit, because saturation is shown rounded.
+      const target = replicasFor(node, telemetry[node.id].effectiveQps, DEGRADED_PCT - 1);
+      return `Scale ${node.label} replicas from ${params.replicas} → ${target} to restore p99 headroom.`;
+    }
+    if (node.trafficShare !== "cache-miss") return `${node.label} does not scale out: reduce its load or give it more capacity.`;
+    const allowedMiss = ((DEGRADED_PCT - 1) / 100) * (node.baseCapacityQps / params.qps) - writeFrac;
+    const hitPct = Math.ceil((1 - allowedMiss / readFrac) * 100);
+    return allowedMiss > 0 && hitPct <= 99
+      ? `Raise the cache hit ratio from ${params.cacheHitPct}% to ${hitPct}%, or shard ${node.label}.`
+      : `No cache hit ratio is enough at ${Math.round(writeFrac * 100)}% writes: shard ${node.label} or batch the writes.`;
+  };
+
   const recommendations: string[] = [];
   const bnNode = preset.nodes.find((n) => n.id === bottleneckId);
-  if (maxSat >= 88 && bnNode) {
-    recommendations.push(
-      `CRITICAL: ${bnNode.label} is at ${maxSat}% saturation (${telemetry[bottleneckId].effectiveQps.toLocaleString()} / ${telemetry[bottleneckId].capacityQps.toLocaleString()} QPS).`
-    );
+  const saturated = preset.nodes
+    .filter((n) => telemetry[n.id].status === "saturated")
+    .sort((x, y) => telemetry[y.id].saturationPct - telemetry[x.id].saturationPct);
+  if (saturated.length > 0) {
+    // Relieving the worst tier alone would only move the queue to the next one.
+    for (const node of saturated) {
+      const { saturationPct, effectiveQps, capacityQps } = telemetry[node.id];
+      recommendations.push(`CRITICAL: ${node.label} is at ${saturationPct}% saturation (${effectiveQps.toLocaleString()} / ${capacityQps.toLocaleString()} QPS).`, advice(node));
+    }
     if (maxSat > 100) {
       recommendations.push("Demand exceeds capacity: queues keep growing, so the latencies shown (for 96% utilisation) are a lower limit.");
-    }
-    if (bnNode.scalable) {
-      // One percent below the limit, because saturation is shown rounded.
-      const target = replicasFor(bnNode, telemetry[bottleneckId].effectiveQps, DEGRADED_PCT - 1);
-      recommendations.push(`Scale ${bnNode.label} replicas from ${params.replicas} → ${target} to restore p99 headroom.`);
-    } else if (bnNode.trafficShare === "cache-miss") {
-      const allowedMiss = ((DEGRADED_PCT - 1) / 100) * (bnNode.baseCapacityQps / params.qps) - writeFrac;
-      const hitPct = Math.ceil((1 - allowedMiss / readFrac) * 100);
-      recommendations.push(
-        allowedMiss > 0 && hitPct <= 99
-          ? `Raise the cache hit ratio from ${params.cacheHitPct}% to ${hitPct}%, or shard ${bnNode.label}.`
-          : `No cache hit ratio is enough at ${Math.round(writeFrac * 100)}% writes: shard ${bnNode.label} or batch the writes.`
-      );
     }
   } else if (maxSat >= DEGRADED_PCT && bnNode) {
     recommendations.push(`WARNING: ${bnNode.label} is approaching queueing cliff (${maxSat}% utilization). ${bnNode.scalable ? "Add replicas before the next peak." : "It does not scale out: reduce its load or give it more capacity."}`);
@@ -335,7 +342,10 @@ export interface N8nNodeAnalysis {
 
 export interface N8nWorkflowReport {
   name: string;
+  /** The first MAX_N8N_NODES nodes of the workflow. */
   nodes: N8nNodeAnalysis[];
+  /** All nodes of the workflow, sticky notes not counted. */
+  totalNodes: number;
   edges: Array<{ from: string; to: string }>;
   totalLatencyMs: number;
   breakingCount: number;
@@ -374,6 +384,7 @@ const asText = (v: unknown): string | undefined =>
 const INVALID_N8N_REPORT: N8nWorkflowReport = {
   name: "Invalid JSON — Fix Syntax to Inspect",
   nodes: [],
+  totalNodes: 0,
   edges: [],
   totalLatencyMs: 0,
   breakingCount: 0,
@@ -390,6 +401,9 @@ function declaredDrift(raw: unknown): DriftField[] {
   });
 }
 
+/** Code with a "$" of its own, such as the one that cheerio.load returns, reads page elements and not nodes with it. */
+const OWN_DOLLAR = /(?:\b(?:const|let|var|function)\s{1,9}|[(,]\s{0,9})\$\s{0,9}(?:=(?!=)|[(,)])|\$\s{0,9}=>/;
+
 /** Names of the nodes that a node's expressions and code read from. */
 function referencedNodes(parameters: unknown): Set<string> {
   const names = new Set<string>();
@@ -399,7 +413,8 @@ function referencedNodes(parameters: unknown): Set<string> {
     if (value && typeof value === "object") {
       for (const entry of Object.entries(value).reverse()) stack.push(entry);
     } else if (typeof value === "string" && (value.startsWith("=") || key === "jsCode" || key === "functionCode")) {
-      for (const m of value.matchAll(/(?:\$\(|\$node\[|\$items\()\s{0,9}(?:"([^"\\\n]{1,200})"|'([^'\\\n]{1,200})'|`([^`\\\n$]{1,200})`)/g)) names.add(m[1] ?? m[2] ?? m[3]);
+      const ownDollar = !value.startsWith("=") && OWN_DOLLAR.test(value);
+      for (const m of value.matchAll(/(?:\$\(|\$node\[|\$items\()\s{0,9}(?:"([^"\\\n]{1,200})"|'([^'\\\n]{1,200})'|`([^`\\\n$]{1,200})`)/g)) if (!ownDollar || !m[0].startsWith("$(")) names.add(m[1] ?? m[2] ?? m[3]);
     }
   }
   return names;
@@ -423,11 +438,11 @@ export function analyzeN8nWorkflow(jsonText: string): N8nWorkflowReport {
   }
   const wf = parsed as Record<string, unknown>;
 
-  const rawNodes = (Array.isArray(wf.nodes) ? wf.nodes : [])
+  const allNodes = (Array.isArray(wf.nodes) ? wf.nodes : [])
     .filter((n): n is Record<string, unknown> => !!n && typeof n === "object" && !Array.isArray(n))
-    .filter((n) => n.type !== "n8n-nodes-base.stickyNote")
-    .slice(0, MAX_N8N_NODES);
-  const nodeNames = new Set(rawNodes.map((n) => asText(n.name)));
+    .filter((n) => n.type !== "n8n-nodes-base.stickyNote");
+  const nodeNames = new Set(allNodes.map((n) => asText(n.name)));
+  const rawNodes = allNodes.slice(0, MAX_N8N_NODES);
   const usedIds = new Set<string>();
   const nodes: N8nNodeAnalysis[] = rawNodes.map((n, idx) => {
     const name = asText(n.name) ?? `Node ${idx + 1}`;
@@ -505,6 +520,7 @@ export function analyzeN8nWorkflow(jsonText: string): N8nWorkflowReport {
   return {
     name: asText(wf.name) ?? "Custom n8n Workflow",
     nodes,
+    totalNodes: allNodes.length,
     edges,
     totalLatencyMs,
     breakingCount,
@@ -515,6 +531,8 @@ export interface DnsHop {
   stage: string;
   server: string;
   record: string;
+  /** When the step starts: it waits for all steps before it. */
+  startMs: number;
   ms: number;
   ttl: number;
 }
@@ -539,7 +557,7 @@ export function traceDnsAndTls(domain: string): DnsHop[] {
       .replace(/\.+$/, "")
       .toLowerCase() || "api.omakasekim.dev";
   const tld = clean.split(".").pop() || "dev";
-  return [
+  const steps = [
     { stage: "1. Recursive Resolver Cache", server: "1.1.1.1 (Anycast)", record: `MISS ${clean}`, ms: 4, ttl: 0 },
     { stage: "2. Root Nameserver", server: "a.root-servers.net", record: `NS .${tld}`, ms: 16, ttl: 172800 },
     { stage: "3. TLD Nameserver", server: `servers of .${tld}`, record: `NS of ${clean}`, ms: 19, ttl: 86400 },
@@ -547,6 +565,12 @@ export function traceDnsAndTls(domain: string): DnsHop[] {
     { stage: "5. TCP 3-Way Handshake", server: "192.0.2.10:443", record: "SYN / SYN-ACK / ACK", ms: 14, ttl: 0 },
     { stage: "6. TLS 1.3 + ALPN h2", server: "X25519 + AES-256-GCM", record: "1-RTT Cert Verified", ms: 21, ttl: 0 },
   ];
+  let startMs = 0;
+  return steps.map((step) => {
+    const hop = { ...step, startMs };
+    startMs += step.ms;
+    return hop;
+  });
 }
 
 export const FIRECRAWL_SITEMAP: SitemapNode[] = [
