@@ -1,7 +1,7 @@
 (() => {
   const BADGE_ID = "aether-sysdesign-lab-hud";
   // First path segments on github.com that are pages of GitHub itself, not account names.
-  const NOT_OWNERS = new Set(["about", "apps", "collections", "contact", "customer-stories", "enterprise", "events", "explore", "features", "issues", "login", "marketplace", "new", "notifications", "orgs", "pricing", "pulls", "readme", "search", "security", "settings", "site", "sponsors", "stars", "team", "topics", "trending", "users"]);
+  const NOT_OWNERS = new Set(["about", "account", "advisories", "apps", "codespaces", "collections", "contact", "copilot", "customer-stories", "dashboard", "discussions", "enterprise", "enterprises", "events", "explore", "features", "issues", "join", "login", "logout", "marketplace", "models", "new", "notifications", "open-source", "organizations", "orgs", "pricing", "pulls", "readme", "resources", "search", "security", "sessions", "settings", "signup", "site", "solutions", "sponsors", "stars", "team", "topics", "trending", "user-attachments", "users"]);
   let on = true;
 
   /** Distinct repositories a README links to; links into the same repository count once. */
@@ -26,7 +26,8 @@
   }
 
   chrome.storage.local.get("enabled").then(({ enabled = true }) => { on = enabled; renderHud(); });
-  chrome.runtime.onMessage.addListener((msg) => { if (msg?.type === "TOGGLE_OVERLAY") { on = Boolean(msg.enabled); renderHud(); } });
+  // The popup's switch reaches every open tab through the stored setting.
+  chrome.storage.onChanged.addListener((changes, area) => { if (area === "local" && changes.enabled) { on = Boolean(changes.enabled.newValue ?? true); renderHud(); } });
   // GitHub changes pages without a reload.
   for (const event of ["turbo:load", "soft-nav:end"]) document.addEventListener(event, renderHud);
 })();
